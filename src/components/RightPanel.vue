@@ -6,15 +6,27 @@
       </div>
     </template>
     
-    <div class="strategies-container" v-if="columns.length > 0">
+    <div class="strategies-container" v-if="dataLoaded">
       <div class="action-buttons" style="margin-bottom: 16px">
-        <el-button type="primary" @click="$emit('mask')" style="width: 100%">
-          <el-icon style="margin-right: 6px"><MagicStick /></el-icon>
-          执行脱敏预览
+        <el-button 
+          type="primary" 
+          @click="$emit('mask')" 
+          :loading="isMasking"
+          :disabled="!dataLoaded || isMasking"
+          style="width: 100%"
+        >
+          <el-icon style="margin-right: 6px" v-if="!isMasking"><MagicStick /></el-icon>
+          {{ isMasking ? '脱敏中...' : '执行脱敏预览' }}
         </el-button>
-        <el-button type="success" @click="$emit('export')" style="width: 100%; margin-top: 8px">
-          <el-icon style="margin-right: 6px"><Download /></el-icon>
-          导出CSV
+        <el-button 
+          type="success" 
+          @click="$emit('export')" 
+          :loading="isExporting"
+          :disabled="!dataLoaded || isExporting"
+          style="width: 100%; margin-top: 8px"
+        >
+          <el-icon style="margin-right: 6px" v-if="!isExporting"><Download /></el-icon>
+          {{ isExporting ? '导出中...' : '导出CSV' }}
         </el-button>
       </div>
       
@@ -248,6 +260,18 @@ const props = defineProps({
   strategies: {
     type: Object,
     default: () => ({})
+  },
+  dataLoaded: {
+    type: Boolean,
+    default: false
+  },
+  isMasking: {
+    type: Boolean,
+    default: false
+  },
+  isExporting: {
+    type: Boolean,
+    default: false
   }
 })
 
