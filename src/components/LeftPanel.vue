@@ -10,11 +10,12 @@
       <el-button 
         type="primary" 
         @click="$emit('import-csv')"
+        :loading="isImporting"
         style="width: 100%"
         size="large"
       >
-        <el-icon style="margin-right: 8px"><UploadFilled /></el-icon>
-        导入CSV文件
+        <el-icon style="margin-right: 8px" v-if="!isImporting"><UploadFilled /></el-icon>
+        {{ isImporting ? '导入中...' : '导入CSV文件' }}
       </el-button>
     </div>
     
@@ -78,6 +79,10 @@ defineProps({
     default: () => []
   },
   dataLoaded: {
+    type: Boolean,
+    default: false
+  },
+  isImporting: {
     type: Boolean,
     default: false
   }

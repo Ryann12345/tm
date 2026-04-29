@@ -5,6 +5,7 @@
         <LeftPanel 
           :columns="columns"
           :dataLoaded="dataLoaded"
+          :isImporting="isImporting"
           @import-csv="handleImportCsv"
           @column-type-change="handleColumnTypeChange"
         />
@@ -16,6 +17,7 @@
           :maskedData="maskedData"
           :columns="columns"
           :errorCells="errorCells"
+          :dataLoaded="dataLoaded"
           @scroll-sync="handleScrollSync"
         />
       </div>
@@ -24,6 +26,9 @@
         <RightPanel 
           :columns="columns"
           :strategies="strategies"
+          :dataLoaded="dataLoaded"
+          :isMasking="isMasking"
+          :isExporting="isExporting"
           @strategy-change="handleStrategyChange"
           @mask="handleMask"
           @export="handleExport"
@@ -38,19 +43,24 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed } from 'vue'
+import { ref } from 'vue'
 import LeftPanel from './components/LeftPanel.vue'
 import CenterPanel from './components/CenterPanel.vue'
 import RightPanel from './components/RightPanel.vue'
 import LogPanel from './components/LogPanel.vue'
 import {
-  importCsv,
-  exportCsv,
   recognizeFieldType,
   maskValue,
   validateField
 } from './core/dataEngine'
-import { logLevels, addLog, createLogEntry } from './core/logger'
+import {
+  importCsv,
+  exportCsv,
+  openFileDialog,
+  saveFileDialog,
+  isElectron
+} from './core/fileHandler'
+import { logLevels, createLogEntry } from './core/logger'
 
 const dataLoaded = ref(false)
 const originalData = ref([])
@@ -59,6 +69,10 @@ const columns = ref([])
 const strategies = ref({})
 const logs = ref([])
 const errorCells = ref(new Set())
+
+const isImporting = ref(false)
+const isMasking = ref(false)
+const isExporting = ref(false)
 
 const defaultStrategies = {
   name: { type: 'mask', maskChar: '*', maskLength: 1, keepFirst: 1, keepLast: 0 },
@@ -79,22 +93,38 @@ const addLogEntry = (message, level = logLevels.INFO) => {
 }
 
 const handleImportCsv = async () => {
+  if (isImporting.value) return
+  
+  isImporting.value = true
+  addLogEntry('开始导入CSV文件...', logLevels.INFO)
+  
   try {
-    addLogEntry('开始导入CSV文件...', logLevels.INFO)
+    const result = await openFileDialog()
     
-    const result = await window.electronAPI.openFile()
-    if (result.canceled || result.filePaths.length === 0) {
+    if (result.canceled) {
       addLogEntry('用户取消了文件选择', logLevels.WARN)
+      isImporting.value = false
       return
     }
     
-    const filePath = result.filePaths[0]
-    addLogEntry(`选择文件: ${filePath}`, logLevels.INFO)
+    let data
+    let fileName = ''
     
-    const data = await importCsv(filePath)
+    if (result.file) {
+      fileName = result.file.name
+      addLogEntry(`选择文件: ${fileName}`, logLevels.INFO)
+      data = await importCsv(result.file)
+    } else if (result.filePath) {
+      fileName = result.filePath.split(/[/\\]/).pop()
+      addLogEntry(`选择文件: ${fileName}`, logLevels.INFO)
+      data = await importCsv(result.filePath)
+    } else {
+      throw new Error('无法获取文件信息')
+    }
     
-    if (data.length === 0) {
-      addLogEntry('文件内容为空', logLevels.ERROR)
+    if (!data || data.length === 0) {
+      addLogEntry('文件内容为空或解析失败', logLevels.ERROR)
+      isImporting.value = false
       return
     }
     
@@ -117,6 +147,7 @@ const handleImportCsv = async () => {
     })
     
     errorCells.value.clear()
+    let errorCount = 0
     data.forEach((row, rowIndex) => {
       columns.value.forEach(col => {
         const value = row[col.field]
@@ -124,41 +155,55 @@ const handleImportCsv = async () => {
           const { isValid, error } = validateField(value, col.type)
           if (!isValid) {
             errorCells.value.add(`${rowIndex}-${col.field}`)
+            errorCount++
           }
         }
       })
     })
     
     dataLoaded.value = true
-    addLogEntry(`成功导入 ${data.length} 条数据, ${columns.value.length} 个字段`, logLevels.SUCCESS)
+    
+    if (errorCount > 0) {
+      addLogEntry(`成功导入 ${data.length} 条数据, ${columns.value.length} 个字段。检测到 ${errorCount} 个异常值`, logLevels.WARN)
+    } else {
+      addLogEntry(`成功导入 ${data.length} 条数据, ${columns.value.length} 个字段`, logLevels.SUCCESS)
+    }
     
   } catch (error) {
     addLogEntry(`导入失败: ${error.message}`, logLevels.ERROR)
     console.error(error)
+  } finally {
+    isImporting.value = false
   }
 }
 
 const handleColumnTypeChange = (field, newType) => {
   const col = columns.value.find(c => c.field === field)
-  if (col) {
-    const oldType = col.type
-    col.type = newType
-    strategies.value[field] = { ...defaultStrategies[newType] || defaultStrategies.unknown }
-    
-    addLogEntry(`字段 [${field}] 类型从 [${oldType}] 更改为 [${newType}]`, logLevels.INFO)
-    
-    errorCells.value.clear()
-    originalData.value.forEach((row, rowIndex) => {
-      columns.value.forEach(col => {
-        const value = row[col.field]
-        if (value !== undefined && value !== null && value !== '') {
-          const { isValid, error } = validateField(value, col.type)
-          if (!isValid) {
-            errorCells.value.add(`${rowIndex}-${col.field}`)
-          }
+  if (!col) return
+  
+  const oldType = col.type
+  col.type = newType
+  strategies.value[field] = { ...defaultStrategies[newType] || defaultStrategies.unknown }
+  
+  addLogEntry(`字段 [${field}] 类型从 [${oldType}] 更改为 [${newType}]`, logLevels.INFO)
+  
+  errorCells.value.clear()
+  let errorCount = 0
+  originalData.value.forEach((row, rowIndex) => {
+    columns.value.forEach(col => {
+      const value = row[col.field]
+      if (value !== undefined && value !== null && value !== '') {
+        const { isValid, error } = validateField(value, col.type)
+        if (!isValid) {
+          errorCells.value.add(`${rowIndex}-${col.field}`)
+          errorCount++
         }
-      })
+      }
     })
+  })
+  
+  if (errorCount > 0) {
+    addLogEntry(`重新校验后检测到 ${errorCount} 个异常值`, logLevels.WARN)
   }
 }
 
@@ -167,9 +212,12 @@ const handleStrategyChange = (field, strategy) => {
 }
 
 const handleMask = () => {
+  if (!dataLoaded.value || isMasking.value) return
+  
+  isMasking.value = true
+  addLogEntry('开始脱敏处理...', logLevels.INFO)
+  
   try {
-    addLogEntry('开始脱敏处理...', logLevels.INFO)
-    
     maskedData.value = originalData.value.map((row, rowIndex) => {
       const newRow = { ...row }
       columns.value.forEach(col => {
@@ -186,26 +234,39 @@ const handleMask = () => {
   } catch (error) {
     addLogEntry(`脱敏失败: ${error.message}`, logLevels.ERROR)
     console.error(error)
+  } finally {
+    isMasking.value = false
   }
 }
 
 const handleExport = async () => {
+  if (!dataLoaded.value || isExporting.value) return
+  
+  isExporting.value = true
+  addLogEntry('准备导出数据...', logLevels.INFO)
+  
   try {
-    addLogEntry('准备导出数据...', logLevels.INFO)
+    const result = await saveFileDialog()
     
-    const result = await window.electronAPI.saveFile()
     if (result.canceled) {
       addLogEntry('用户取消了保存', logLevels.WARN)
+      isExporting.value = false
       return
     }
     
-    const filePath = result.filePath
-    await exportCsv(filePath, maskedData.value)
+    if (result.useDownload) {
+      await exportCsv('masked_data.csv', maskedData.value)
+      addLogEntry('文件已下载', logLevels.SUCCESS)
+    } else if (result.filePath) {
+      await exportCsv(result.filePath, maskedData.value)
+      addLogEntry(`成功导出到: ${result.filePath}`, logLevels.SUCCESS)
+    }
     
-    addLogEntry(`成功导出到: ${filePath}`, logLevels.SUCCESS)
   } catch (error) {
     addLogEntry(`导出失败: ${error.message}`, logLevels.ERROR)
     console.error(error)
+  } finally {
+    isExporting.value = false
   }
 }
 
